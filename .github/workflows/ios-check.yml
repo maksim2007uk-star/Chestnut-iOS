@@ -1,0 +1,34 @@
+name: iOS Build Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  check-rust-ios:
+    runs-on: macos-15 # Apple Silicon раннер із сучасним Xcode
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust for iOS
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Show iOS SDK path
+        run: |
+          xcrun --sdk iphoneos --show-sdk-path
+          xcodebuild -version
+
+      - name: Check firmwarekit for iOS
+        env:
+          SDKROOT: ${{ '' }} # за потреби налаштуємо нижче
+        run: |
+          export IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          export CC_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang)
+          export CFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $IPHONEOS_SDK -miphoneos-version-min=15.0"
+          cargo check --target aarch64-apple-ios -p firmwarekit
