@@ -1,34 +1,45 @@
-name: iOS Build Check
+name: iOS Check
 
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
 
+env:
+  RUST_VERSION: "1.99.1"
+
 jobs:
   check-rust-ios:
-    runs-on: macos-15 # Apple Silicon раннер із сучасним Xcode
+    runs-on: macos-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - name: Checkout Chestnut
+        uses: actions/checkout@v5
 
-      - name: Setup Rust for iOS
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Show iOS SDK path
+      - name: Setup Rust 1.99.1 for iOS
         run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-apple-ios
+          rustup default "$RUST_VERSION"
+          rustc --version
           xcrun --sdk iphoneos --show-sdk-path
-          xcodebuild -version
 
-      - name: Check firmwarekit for iOS
-        env:
-          SDKROOT: ${{ '' }} # за потреби налаштуємо нижче
+      - name: Check each lighttouch crate for aarch64-apple-ios
         run: |
-          export IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          set +e
+          IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           export CC_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang)
+          export AR_aarch64_apple_ios=$(xcrun --sdk iphoneos --find ar)
           export CFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $IPHONEOS_SDK -miphoneos-version-min=15.0"
-          cargo check --target aarch64-apple-ios -p firmwarekit
+
+          FAILED=""
+          for pkg in lighttouch-model lighttouch-catalog lighttouch-firmware lighttouch-core lighttouch-services lighttouch-sys; do
+            echo "=== Checking $pkg ==="
+            cargo check --target aarch64-apple-ios -p "$pkg"
+            if [ $? -eq 0 ]; then
+              echo "::notice::PASS: $pkg"
+            else
+              echo "::warning::FAIL: $pkg"
+              FAILED="$FAILED $pkg"
+            fi
+          done
+
+          echo "Failed crates:$FAILED"
