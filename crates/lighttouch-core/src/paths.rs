@@ -35,6 +35,16 @@ fn data_root_named(name: &str) -> PathBuf {
     }
 }
 
+#[cfg(not(windows))]
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(windows)]
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// Folders inside the data root, and the device library, which can be elsewhere (Settings → Storage).
 #[derive(Debug, Clone)]
 pub struct DataDirs {
