@@ -189,7 +189,7 @@ jobs:
             --prefix="$IOS_PREFIX" --default-library=static \
             -Dtests=false -Dman-pages=disabled -Dintrospection=disabled \
             -Dnls=disabled -Dlibmount=disabled -Dselinux=disabled -Dxattr=false \
-            -Dlibelf=disabled -Dsysprof=disabled -Ddtrace=disabled -Dglib_assert=false
+            -Dlibelf=disabled -Dsysprof=disabled -Ddtrace=false -Dglib_assert=false
           ninja -C build -j"$JOBS" && ninja -C build install
 
           echo "=== 7/7 pixman ==="
