@@ -10,7 +10,7 @@ env:
 
 jobs:
   check-rust-ios:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - name: Checkout Chestnut
         uses: actions/checkout@v5
@@ -22,24 +22,15 @@ jobs:
           rustc --version
           xcrun --sdk iphoneos --show-sdk-path
 
-      - name: Check each lighttouch crate for aarch64-apple-ios
+      - name: Check all library crates for aarch64-apple-ios
         run: |
-          set +e
           IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           export CC_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang)
+          export CXX_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang++)
           export AR_aarch64_apple_ios=$(xcrun --sdk iphoneos --find ar)
+          export RANLIB_aarch64_apple_ios=$(xcrun --sdk iphoneos --find ranlib)
           export CFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $IPHONEOS_SDK -miphoneos-version-min=15.0"
+          export CXXFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $IPHONEOS_SDK -miphoneos-version-min=15.0"
+          export IPHONEOS_DEPLOYMENT_TARGET=15.0
 
-          FAILED=""
-          for pkg in lighttouch-model lighttouch-catalog lighttouch-firmware lighttouch-core lighttouch-services lighttouch-sys; do
-            echo "=== Checking $pkg ==="
-            cargo check --target aarch64-apple-ios -p "$pkg"
-            if [ $? -eq 0 ]; then
-              echo "::notice::PASS: $pkg"
-            else
-              echo "::warning::FAIL: $pkg"
-              FAILED="$FAILED $pkg"
-            fi
-          done
-
-          echo "Failed crates:$FAILED"
+          cargo check --target aarch64-apple-ios --workspace --exclude lighttouch --features lighttouch-sys/vendored-openssl
