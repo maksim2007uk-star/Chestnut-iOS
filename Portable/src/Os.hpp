@@ -36,10 +36,15 @@
 #define S_ISSOCK(m) 0
 #endif
 #else
+#else
+#include <cstdlib>
 #include <dlfcn.h>
 #include <sys/file.h>
 #include <unistd.h>
-#if defined(__linux__) || defined(__ANDROID__) || defined(__APPLE__)
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
 #include <sys/random.h>
 #endif
 #endif
@@ -465,6 +470,10 @@ inline bool exists(const char *path) { return ::access(path, F_OK) == 0; }
 inline int pid() { return int(::getpid()); }
 
 inline int random_bytes(void *buffer, size_t size) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    arc4random_buf(buffer, size);
+    return 0;
+#else
     auto *b = static_cast<unsigned char *>(buffer);
     size_t offset = 0;
     while (offset < size) {
@@ -483,6 +492,7 @@ inline int random_bytes(void *buffer, size_t size) {
 #endif
     }
     return 0;
+#endif
 }
 
 using Library = void *;
