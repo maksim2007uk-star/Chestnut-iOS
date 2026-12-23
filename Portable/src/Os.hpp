@@ -36,7 +36,6 @@
 #define S_ISSOCK(m) 0
 #endif
 #else
-#else
 #include <cstdlib>
 #include <dlfcn.h>
 #include <sys/file.h>
