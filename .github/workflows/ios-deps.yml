@@ -1,0 +1,243 @@
+name: iOS Engine Deps
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-deps
+  cancel-in-progress: true
+
+jobs:
+  build-ios-deps:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout qemu-ios (develop)
+        uses: actions/checkout@v5
+        with:
+          repository: blake-lucas/qemu-ios
+          ref: develop
+          path: qemu-ios
+
+      - name: Install build tools
+        run: |
+          brew install meson ninja pkg-config cmake autoconf automake libtool jq > /dev/null
+          meson --version
+          xcodebuild -version
+
+      - name: Download qemu-ios subprojects
+        working-directory: qemu-ios
+        run: meson subprojects download berkeley-softfloat-3 berkeley-testfloat-3 keycodemapdb dtc slirp
+
+      - name: Setup iOS toolchain and Meson cross-file
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CLANG=$(xcrun --sdk iphoneos --find clang)
+          CLANGXX=$(xcrun --sdk iphoneos --find clang++)
+          AR=$(xcrun --sdk iphoneos --find ar)
+          RANLIB=$(xcrun --sdk iphoneos --find ranlib)
+          STRIP=$(xcrun --sdk iphoneos --find strip)
+          PREFIX="$PWD/ios-prefix"
+          mkdir -p "$PREFIX/lib/pkgconfig" "$PWD/src-cache"
+
+          echo "IOS_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "IOS_CC=$CLANG" >> "$GITHUB_ENV"
+          echo "IOS_CXX=$CLANGXX" >> "$GITHUB_ENV"
+          echo "IOS_AR=$AR" >> "$GITHUB_ENV"
+          echo "IOS_RANLIB=$RANLIB" >> "$GITHUB_ENV"
+          echo "IOS_STRIP=$STRIP" >> "$GITHUB_ENV"
+          echo "IOS_PREFIX=$PREFIX" >> "$GITHUB_ENV"
+          echo "IOS_CFLAGS=-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0 -O2 -fPIC" >> "$GITHUB_ENV"
+          echo "IOS_LDFLAGS=-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0" >> "$GITHUB_ENV"
+
+          cat > "$PWD/ios-arm64.ini" <<EOF
+          [binaries]
+          c = ['$CLANG', '-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=16.0']
+          cpp = ['$CLANGXX', '-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=16.0']
+          objc = ['$CLANG', '-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=16.0']
+          objcpp = ['$CLANGXX', '-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=16.0']
+          ar = '$AR'
+          strip = '$STRIP'
+          pkg-config = 'pkg-config'
+
+          [properties]
+          needs_exe_wrapper = true
+          pkg_config_libdir = '$PREFIX/lib/pkgconfig'
+
+          [built-in options]
+          c_args = ['-fPIC', '-O2']
+          cpp_args = ['-fPIC', '-O2']
+          objc_args = ['-fPIC', '-O2']
+          c_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=16.0']
+          cpp_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=16.0']
+
+          [host_machine]
+          system = 'darwin'
+          subsystem = 'ios'
+          cpu_family = 'aarch64'
+          cpu = 'arm64'
+          endian = 'little'
+          EOF
+
+      - name: Fetch and unpack pinned dependency sources
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, tarfile, urllib.request
+
+          root = pathlib.Path("qemu-ios/contrib/portable")
+          out = pathlib.Path("src-cache")
+          want = {"libgpg-error", "libgcrypt", "zlib", "libffi", "pcre2", "glib", "pixman"}
+
+          def walk(obj, found):
+              if isinstance(obj, dict):
+                  name = obj.get("name") or obj.get("package")
+                  url = obj.get("url") or obj.get("archive_url")
+                  if isinstance(name, str) and isinstance(url, str) and name.lower() in want:
+                      found[name.lower()] = url
+                  for k, v in obj.items():
+                      if isinstance(v, dict) and k.lower() in want:
+                          u = v.get("url") or v.get("archive_url")
+                          if isinstance(u, str):
+                              found[k.lower()] = u
+                      walk(v, found)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      walk(item, found)
+
+          urls = {}
+          for f in ["crypto-dependencies.json", "dependencies.json"]:
+              data = json.loads((root / f).read_text())
+              print(f"=== {f} top keys:", list(data.keys()) if isinstance(data, dict) else type(data).__name__)
+              walk(data, urls)
+
+          print("Found URLs:", sorted(urls.keys()))
+          missing = sorted(want - set(urls.keys()))
+          if missing:
+              raise SystemExit(f"Missing URLs for: {missing}")
+
+          for name, url in sorted(urls.items()):
+              tar_path = out / (name + ".tar")
+              print(f"Downloading {name}: {url}")
+              urllib.request.urlretrieve(url, tar_path)
+              dest = out / name
+              dest.mkdir(exist_ok=True)
+              with tarfile.open(tar_path) as tf:
+                  members = tf.getmembers()
+                  for m in members:
+                      parts = pathlib.PurePosixPath(m.name).parts
+                      if len(parts) > 1:
+                          m.name = str(pathlib.PurePosixPath(*parts[1:]))
+                          tf.extract(m, dest, filter="tar")
+              print(f"Extracted {name}")
+          PY
+
+      - name: Build static C dependencies for iOS arm64
+        run: |
+          set -euo pipefail
+          JOBS=$(sysctl -n hw.ncpu)
+          HOST_CC=$(xcrun --sdk macosx --find clang)
+          export PKG_CONFIG_LIBDIR="$IOS_PREFIX/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$IOS_PREFIX/lib/pkgconfig"
+
+          echo "=== 1/7 libgpg-error ==="
+          cd "$PWD/src-cache/libgpg-error"
+          CC="$IOS_CC" CC_FOR_BUILD="$HOST_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
+            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+            ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
+            --enable-static --disable-shared --disable-nls --disable-doc --disable-tests --disable-languages
+          make -j"$JOBS" && make install
+
+          echo "=== 2/7 libgcrypt ==="
+          cd "$GITHUB_WORKSPACE/src-cache/libgcrypt"
+          CC="$IOS_CC" CC_FOR_BUILD="$HOST_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
+            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+            ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
+            --enable-static --disable-shared --disable-doc --disable-asm \
+            --with-libgpg-error-prefix="$IOS_PREFIX"
+          make -j"$JOBS" && make install
+
+          echo "=== 3/7 zlib ==="
+          cd "$GITHUB_WORKSPACE/src-cache/zlib"
+          CC="$IOS_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" CHOST=aarch64-apple-darwin \
+            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+            ./configure --static --prefix="$IOS_PREFIX"
+          make -j"$JOBS" && make install
+
+          echo "=== 4/7 libffi ==="
+          cd "$GITHUB_WORKSPACE/src-cache/libffi"
+          CC="$IOS_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
+            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+            ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
+            --enable-static --disable-shared --disable-docs
+          make -j"$JOBS" && make install
+
+          echo "=== 5/7 pcre2 ==="
+          cd "$GITHUB_WORKSPACE/src-cache/pcre2"
+          cmake -B build \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_INSTALL_PREFIX="$IOS_PREFIX" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DPCRE2_BUILD_PCRE2_8=ON \
+            -DPCRE2_BUILD_TESTS=OFF \
+            -DPCRE2_BUILD_PCRE2GREP=OFF \
+            -DPCRE2_SUPPORT_JIT=OFF
+          cmake --build build -j"$JOBS" && cmake --install build
+
+          echo "=== 6/7 glib ==="
+          cd "$GITHUB_WORKSPACE/src-cache/glib"
+          meson setup build --cross-file "$GITHUB_WORKSPACE/ios-arm64.ini" \
+            --prefix="$IOS_PREFIX" --default-library=static \
+            -Dtests=false -Dman-pages=disabled -Dintrospection=disabled \
+            -Dnls=disabled -Dlibmount=disabled -Dselinux=disabled -Dxattr=false \
+            -Dlibelf=disabled -Dsysprof=disabled -Ddtrace=disabled -Dglib_assert=false
+          ninja -C build -j"$JOBS" && ninja -C build install
+
+          echo "=== 7/7 pixman ==="
+          cd "$GITHUB_WORKSPACE/src-cache/pixman"
+          meson setup build --cross-file "$GITHUB_WORKSPACE/ios-arm64.ini" \
+            --prefix="$IOS_PREFIX" --default-library=static \
+            -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled \
+            -Dopenmp=disabled -Darm-simd=disabled
+          ninja -C build -j"$JOBS" && ninja -C build install
+
+          echo "=== Built libraries ==="
+          ls -lh "$IOS_PREFIX/lib"
+
+      - name: Upload built iOS deps
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-engine-deps-arm64
+          path: ios-prefix
+          retention-days: 14
+
+      - name: Probe qemu-ios configure for iOS
+        run: |
+          mkdir -p qemu-build && cd qemu-build
+          export PKG_CONFIG_LIBDIR="$IOS_PREFIX/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$IOS_PREFIX/lib/pkgconfig"
+          ../qemu-ios/configure \
+            --target-list=arm-softmmu \
+            --without-default-features \
+            --without-default-devices \
+            --with-devices-arm=portable \
+            --enable-tcg \
+            --enable-pixman \
+            --enable-gcrypt \
+            --enable-slirp \
+            --disable-cocoa \
+            --disable-docs \
+            --disable-tools \
+            --disable-werror \
+            --disable-pie \
+            --audio-drv-list= \
+            --cross-prefix= \
+            --host-cc="$(xcrun --sdk macosx --find clang)" \
+            --cpu=aarch64 \
+            --cc="$IOS_CC" \
+            --cxx="$IOS_CXX" \
+            --objc="$IOS_CC" \
+            --extra-cflags="$IOS_CFLAGS -DQEMU_IOS_PORTABLE_CRYPTO -I$IOS_PREFIX/include" \
+            --extra-ldflags="$IOS_LDFLAGS -L$IOS_PREFIX/lib" \
+            || { echo "=== configure failed, last 80 lines ==="; tail -80 meson-logs/meson-log.txt 2>/dev/null || true; exit 1; }
