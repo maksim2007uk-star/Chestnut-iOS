@@ -86,7 +86,7 @@ jobs:
 
           root = pathlib.Path("qemu-ios/contrib/portable")
           out = pathlib.Path("src-cache")
-          want = {"libgpg-error", "libgcrypt", "zlib", "libffi", "pcre2", "glib", "pixman"}
+          want = {"libgpg-error", "libgcrypt", "libffi", "pcre2", "glib", "pixman"}
 
           def walk(obj, found):
               if isinstance(obj, dict):
@@ -156,12 +156,10 @@ jobs:
             --with-libgpg-error-prefix="$IOS_PREFIX"
           make -j"$JOBS" && make install
 
-          echo "=== 3/7 zlib ==="
-          cd "$GITHUB_WORKSPACE/src-cache/zlib"
-          CC="$IOS_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" CHOST=aarch64-apple-darwin \
-            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
-            ./configure --static --prefix="$IOS_PREFIX"
-          make -j"$JOBS" && make install
+          echo "=== 3/7 zlib (system iOS SDK) ==="
+          ZVER=$(awk '/#define ZLIB_VERSION/ { gsub(/"/, "", $3); print $3; exit }' "$IOS_SDK/usr/include/zlib.h")
+          printf 'prefix=%s/usr\nexec_prefix=${prefix}\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: zlib\nDescription: zlib compression library (iOS SDK)\nVersion: %s\nLibs: -lz\nCflags:\n' "$IOS_SDK" "${ZVER:-1.2.12}" > "$IOS_PREFIX/lib/pkgconfig/zlib.pc"
+          echo "Created zlib.pc (version ${ZVER:-1.2.12})"
 
           echo "=== 4/7 libffi ==="
           cd "$GITHUB_WORKSPACE/src-cache/libffi"
