@@ -10,7 +10,7 @@ env:
 
 jobs:
   check-rust-ios:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Checkout Chestnut
         uses: actions/checkout@v5
