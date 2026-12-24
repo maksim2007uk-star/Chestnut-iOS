@@ -130,6 +130,9 @@ workflows:
         script: |
           set -euo pipefail
           source "$CM_BUILD_DIR/ios-env.sh"
+          python3 -m venv "$CM_BUILD_DIR/py-venv"
+          "$CM_BUILD_DIR/py-venv/bin/pip" install -q meson packaging
+          export PATH="$CM_BUILD_DIR/py-venv/bin:$PATH"
           JOBS=$(sysctl -n hw.ncpu)
           export PKG_CONFIG_LIBDIR="$IOS_PREFIX/lib/pkgconfig"
           export PKG_CONFIG_PATH="$IOS_PREFIX/lib/pkgconfig"
@@ -205,6 +208,7 @@ workflows:
         script: |
           set -euo pipefail
           source "$CM_BUILD_DIR/ios-env.sh"
+          export PATH="$CM_BUILD_DIR/py-venv/bin:$PATH"
           mkdir -p "$CM_BUILD_DIR/qemu-build"
           cd "$CM_BUILD_DIR/qemu-build"
           export PKG_CONFIG_LIBDIR="$IOS_PREFIX/lib/pkgconfig"
