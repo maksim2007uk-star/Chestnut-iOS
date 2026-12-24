@@ -344,14 +344,14 @@ workflows:
           }
           echo "=== ninja succeeded! ==="
           ls -lh qemu-system-arm*
-
+          
       - name: Test linking libqemu-arm.dylib
         script: |
           set -euo pipefail
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           CLANG=$(xcrun --sdk iphoneos --find clang)
           IOS_CC_WRAP="$CM_BUILD_DIR/ios-cc-wrap"
-          printf '#!/bin/sh\nexec "%s" -arch arm64 -isysroot "%s" -miphoneos-version-min=16.0 "$@"\n' "$CLANG" "$SDK" > "$IOS_CC_WRAP"
+          printf '#!/bin/sh\nexec "%s" "$@" -arch arm64 -isysroot "%s" -miphoneos-version-min=16.0\n' "$CLANG" "$SDK" > "$IOS_CC_WRAP"
           chmod +x "$IOS_CC_WRAP"
 
           mkdir -p "$CM_BUILD_DIR/ios-bin"
@@ -363,12 +363,15 @@ workflows:
           rm -f qemu-ios-entry.o libqemu-arm.dylib
           SCRIPT="$CM_BUILD_DIR/qemu-ios/contrib/macos-app/make-dylib-ios.sh"
           cp "$CM_BUILD_DIR/qemu-ios/contrib/macos-app/make-dylib-macos.sh" "$SCRIPT"
+          echo "=== Original make-dylib-macos.sh ==="
+          cat -n "$SCRIPT"
           python3 - <<'PY'
           import os, pathlib
           p = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/contrib/macos-app/make-dylib-ios.sh"
           t = p.read_text()
           wrap = os.environ["CM_BUILD_DIR"] + "/ios-cc-wrap"
           t = t.replace("/usr/bin/clang", wrap).replace("/usr/bin/cc", wrap)
+          t = t.replace("xcrun --sdk macosx", "xcrun --sdk iphoneos").replace("xcrun -sdk macosx", "xcrun -sdk iphoneos")
           p.write_text(t)
           PY
 
