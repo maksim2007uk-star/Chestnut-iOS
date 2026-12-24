@@ -204,7 +204,7 @@ workflows:
           cd "$CM_BUILD_DIR"
           tar -czf ios-engine-deps-arm64.tar.gz ios-prefix
 
-- name: Probe qemu-ios configure for iOS
+      - name: Probe qemu-ios configure for iOS
         script: |
           set -euo pipefail
           source "$CM_BUILD_DIR/ios-env.sh"
