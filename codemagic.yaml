@@ -331,12 +331,13 @@ workflows:
             --cxx="$CLANGXX" \
             --objcc="$CLANG" \
             --extra-cflags="$IOS_CFLAGS -DQEMU_IOS_PORTABLE_CRYPTO -I$PREFIX/include" \
-            --extra-ldflags="$IOS_LDFLAGS -L$PREFIX/lib"
+            --extra-ldflags="$IOS_LDFLAGS -L$PREFIX/lib -lgpg-error"
 
           echo "=== Running ninja qemu-system-arm ==="
           ninja -j"$JOBS" -d keeprsp qemu-system-arm > ninja.log 2>&1 || {
             echo "=== Errors found ==="
             grep -n -m30 -E "error:|fatal error:|Undefined symbols|ld: " ninja.log || true
+            grep -E '^  "_' ninja.log | head -40 || true
             echo "=== Tail of ninja.log ==="
             tail -40 ninja.log
             exit 1
