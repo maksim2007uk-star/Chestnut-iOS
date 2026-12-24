@@ -434,7 +434,7 @@ workflows:
           export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
           cd "$CM_BUILD_DIR"
-          cargo build --release --target aarch64-apple-ios -p lighttouch-ios --features lighttouch-sys/vendored-openssl
+          cargo build --release --target aarch64-apple-ios -p lighttouch-ios --features lighttouch-core/vendored-openssl
 
           mkdir -p "$CM_BUILD_DIR/iOS/Vendor"
           cp "$CM_BUILD_DIR/target/aarch64-apple-ios/release/liblighttouch_ios.a" "$CM_BUILD_DIR/iOS/Vendor/liblighttouch_ios.a"
