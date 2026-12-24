@@ -297,14 +297,31 @@ workflows:
           
           python3 - <<'PY'
           import os, pathlib
-          p = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/hw/arm/meson.build"
+          root = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/hw/arm"
+          p = root / "gles-host.c"
           text = p.read_text()
-          old = "if_true: [files('gles-host.c', 'gles-host-eagl.c'), host_gles, pvrtc_dep])"
-          new = "if_true: files('gles-host-stub.c'))"
-          assert old in text, "meson.build gles line not found"
-          p.write_text(text.replace(old, new, 1))
-          print("Temporarily switched to gles-host-stub.c for link verification")
+          needle = "#include <OpenGLES/ES1/glext.h>\n"
+          assert needle in text, "needle not found in gles-host.c"
+          shim = needle + """#include <OpenGLES/ES3/gl3.h>
+          #include <OpenGLES/ES2/glext.h>
+          #ifndef GL_UNSIGNED_SHORT_4_4_4_4_REV
+          #define GL_UNSIGNED_SHORT_4_4_4_4_REV 0x8365
+          #endif
+          #ifndef GL_UNSIGNED_SHORT_1_5_5_5_REV
+          #define GL_UNSIGNED_SHORT_1_5_5_5_REV 0x8366
+          #endif
+          #ifndef GL_UNSIGNED_INT_8_8_8_8
+          #define GL_UNSIGNED_INT_8_8_8_8 0x8035
+          #endif
+          #ifndef GL_UNSIGNED_INT_8_8_8_8_REV
+          #define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
+          #endif
+          """
+          p.write_text(text.replace(needle, shim, 1))
+          print("Patched gles-host.c to include OpenGLES ES3 headers")
           PY
+          echo "=== gles-host-eagl.c ==="
+          cat -n "$CM_BUILD_DIR/qemu-ios/hw/arm/gles-host-eagl.c"
           mkdir -p "$CM_BUILD_DIR/qemu-build"
           cd "$CM_BUILD_DIR/qemu-build"
 
