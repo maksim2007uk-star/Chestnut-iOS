@@ -294,49 +294,16 @@ workflows:
 
           export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          
           python3 - <<'PY'
           import os, pathlib
-          p = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/hw/arm/gles-host.c"
+          p = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/hw/arm/meson.build"
           text = p.read_text()
-          needle = "#include <OpenGLES/ES1/glext.h>\n"
-          assert needle in text, "needle not found in gles-host.c"
-          shim = needle + """
-          #ifndef GL_UNPACK_ROW_LENGTH
-          #define GL_UNPACK_ROW_LENGTH 0x0CF2
-          #endif
-          #ifndef GL_MAX_ELEMENTS_VERTICES
-          #define GL_MAX_ELEMENTS_VERTICES 0x80E8
-          #endif
-          #ifndef GL_MAX_ELEMENTS_INDICES
-          #define GL_MAX_ELEMENTS_INDICES 0x80E9
-          #endif
-          #ifndef GL_BLEND_DST_RGB
-          #define GL_BLEND_DST_RGB 0x80C8
-          #endif
-          #ifndef GL_BLEND_SRC_RGB
-          #define GL_BLEND_SRC_RGB 0x80C9
-          #endif
-          #ifndef GL_BLEND_DST_ALPHA
-          #define GL_BLEND_DST_ALPHA 0x80CA
-          #endif
-          #ifndef GL_BLEND_SRC_ALPHA
-          #define GL_BLEND_SRC_ALPHA 0x80CB
-          #endif
-          #ifndef GL_UNSIGNED_SHORT_4_4_4_4_REV
-          #define GL_UNSIGNED_SHORT_4_4_4_4_REV 0x8365
-          #endif
-          #ifndef GL_UNSIGNED_SHORT_1_5_5_5_REV
-          #define GL_UNSIGNED_SHORT_1_5_5_5_REV 0x8366
-          #endif
-          #ifndef GL_UNSIGNED_INT_8_8_8_8
-          #define GL_UNSIGNED_INT_8_8_8_8 0x8035
-          #endif
-          #ifndef GL_UNSIGNED_INT_8_8_8_8_REV
-          #define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
-          #endif
-          """
-          p.write_text(text.replace(needle, shim, 1))
-          print("Patched gles-host.c ES2/ES3 enums")
+          old = "if_true: [files('gles-host.c', 'gles-host-eagl.c'), host_gles, pvrtc_dep])"
+          new = "if_true: files('gles-host-stub.c'))"
+          assert old in text, "meson.build gles line not found"
+          p.write_text(text.replace(old, new, 1))
+          print("Temporarily switched to gles-host-stub.c for link verification")
           PY
           mkdir -p "$CM_BUILD_DIR/qemu-build"
           cd "$CM_BUILD_DIR/qemu-build"
