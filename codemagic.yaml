@@ -204,11 +204,13 @@ workflows:
           cd "$CM_BUILD_DIR"
           tar -czf ios-engine-deps-arm64.tar.gz ios-prefix
 
-      - name: Probe qemu-ios configure for iOS
+- name: Probe qemu-ios configure for iOS
         script: |
           set -euo pipefail
           source "$CM_BUILD_DIR/ios-env.sh"
           export PATH="$CM_BUILD_DIR/py-venv/bin:$PATH"
+          echo "=== Contents of ios-prefix ==="
+          find "$IOS_PREFIX" -maxdepth 4 \( -name "*.a" -o -name "*.pc" \) | sort
           mkdir -p "$CM_BUILD_DIR/qemu-build"
           cd "$CM_BUILD_DIR/qemu-build"
           export PKG_CONFIG_LIBDIR="$IOS_PREFIX/lib/pkgconfig"
@@ -231,9 +233,10 @@ workflows:
             --cross-prefix= \
             --host-cc="$HOST_CC" \
             --cpu=aarch64 \
+            --python="$CM_BUILD_DIR/py-venv/bin/python3" \
             --cc="$IOS_CC" \
             --cxx="$IOS_CXX" \
-            --objc="$IOS_CC" \
+            --objcc="$IOS_CC" \
             --extra-cflags="$IOS_CFLAGS -DQEMU_IOS_PORTABLE_CRYPTO -I$IOS_PREFIX/include" \
             --extra-ldflags="$IOS_LDFLAGS -L$IOS_PREFIX/lib" \
             || { echo "=== configure failed, last 80 lines ==="; tail -80 meson-logs/meson-log.txt 2>/dev/null || true; exit 1; }
