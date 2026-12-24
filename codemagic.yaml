@@ -400,3 +400,68 @@ workflows:
       - qemu-build/libqemu-arm.dylib
       - qemu-build/ninja.log
       - qemu-build/qemu-system-arm.rsp
+  ios-ipa:
+    name: Build Chestnut iOS IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    scripts:
+      - name: Install Rust 1.99.1 and XcodeGen
+        script: |
+          set -euo pipefail
+          export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-ios
+          rustup default 1.99.1
+          brew install xcodegen > /dev/null
+          rustc --version
+          xcodegen --version
+
+      - name: Build liblighttouch_ios.a and fetch libqemu-arm.dylib
+        script: |
+          set -euo pipefail
+          export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          export CC_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang)
+          export CXX_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang++)
+          export AR_aarch64_apple_ios=$(xcrun --sdk iphoneos --find ar)
+          export RANLIB_aarch64_apple_ios=$(xcrun --sdk iphoneos --find ranlib)
+          export CFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0"
+          export CXXFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0"
+          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+
+          cd "$CM_BUILD_DIR"
+          cargo build --release --target aarch64-apple-ios -p lighttouch-ios --features lighttouch-sys/vendored-openssl
+
+          mkdir -p "$CM_BUILD_DIR/iOS/Vendor"
+          cp "$CM_BUILD_DIR/target/aarch64-apple-ios/release/liblighttouch_ios.a" "$CM_BUILD_DIR/iOS/Vendor/liblighttouch_ios.a"
+          curl -fSL "https://github.com/maksim2007uk-star/Chestnut-iOS/releases/download/ios-engine-v1/libqemu-arm.dylib" -o "$CM_BUILD_DIR/iOS/Vendor/libqemu-arm.dylib"
+          ls -lh "$CM_BUILD_DIR/iOS/Vendor"
+
+      - name: Generate Xcode project and build unsigned IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/iOS"
+          xcodegen generate
+          xcodebuild \
+            -project Chestnut.xcodeproj \
+            -scheme Chestnut \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            SYMROOT="$CM_BUILD_DIR/iOS/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          mkdir -p "$CM_BUILD_DIR/iOS/dist/Payload"
+          cp -R "$CM_BUILD_DIR/iOS/build/Release-iphoneos/Chestnut.app" "$CM_BUILD_DIR/iOS/dist/Payload/"
+          cd "$CM_BUILD_DIR/iOS/dist"
+          zip -r Chestnut-iOS-unsigned.ipa Payload
+          ls -lh Chestnut-iOS-unsigned.ipa
+    artifacts:
+      - iOS/dist/Chestnut-iOS-unsigned.ipa
