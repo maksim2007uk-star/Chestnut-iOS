@@ -1,0 +1,54 @@
+name: Chestnut
+options:
+  bundleIdPrefix: com.chestnut
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SWIFT_VERSION: "5.0"
+targets:
+  Chestnut:
+    type: application
+    platform: iOS
+    sources:
+      - path: Chestnut
+    dependencies:
+      - sdk: libc++.tbd
+      - sdk: libz.tbd
+      - sdk: libresolv.tbd
+      - sdk: libsqlite3.tbd
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreMotion.framework
+      - sdk: UniformTypeIdentifiers.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.chestnut.ios
+        PRODUCT_NAME: Chestnut
+        INFOPLIST_FILE: Chestnut/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Chestnut/Chestnut-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../crates/lighttouch-ios/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Vendor"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-llighttouch_ios"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+    postBuildScripts:
+      - name: Embed libqemu-arm.dylib
+        script: |
+          mkdir -p "$BUILT_PRODUCTS_DIR/$FRAMEWORKS_FOLDER_PATH"
+          cp -f "$SRCROOT/Vendor/libqemu-arm.dylib" "$BUILT_PRODUCTS_DIR/$FRAMEWORKS_FOLDER_PATH/libqemu-arm.dylib"
