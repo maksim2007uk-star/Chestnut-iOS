@@ -345,7 +345,7 @@ workflows:
           echo "=== ninja succeeded! ==="
           ls -lh qemu-system-arm*
           
-         - name: Test linking libqemu-arm.dylib
+        - name: Test linking libqemu-arm.dylib
         script: |
           set -euo pipefail
           export PKG_CONFIG_LIBDIR="$CM_BUILD_DIR/ios-prefix/lib/pkgconfig"
