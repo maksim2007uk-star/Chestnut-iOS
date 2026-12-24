@@ -302,7 +302,7 @@ workflows:
           text = p.read_text()
           needle = "#include <OpenGLES/ES1/glext.h>\n"
           assert needle in text, "needle not found in gles-host.c"
-          shim = needle + """#include <OpenGLES/ES3/gl3.h>
+          shim = needle + """#include <OpenGLES/ES3/gl.h>
           #include <OpenGLES/ES2/glext.h>
           #ifndef GL_UNSIGNED_SHORT_4_4_4_4_REV
           #define GL_UNSIGNED_SHORT_4_4_4_4_REV 0x8365
