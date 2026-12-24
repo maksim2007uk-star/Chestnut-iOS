@@ -150,6 +150,7 @@ workflows:
           ( cd "$CM_BUILD_DIR/src-cache/libgcrypt" && \
             CC="$IOS_CC" CC_FOR_BUILD="$HOST_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
               CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+              ac_cv_func_getentropy=no ac_cv_header_sys_random_h=no \
               ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
               --enable-static --disable-shared --disable-doc --disable-asm \
               --with-libgpg-error-prefix="$IOS_PREFIX" && \
@@ -166,6 +167,7 @@ workflows:
               CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
               ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
               --enable-static --disable-shared --disable-docs && \
+            find . -name fficonfig.h -exec sed -i '' '/HAVE_AS_CFI_PSEUDO_OP/d' {} + && \
             make -j"$JOBS" && make install ) || { echo ">>> FAILED: libffi"; FAILED="$FAILED libffi"; }
 
           echo "=== 5/7 pcre2 ==="
@@ -173,6 +175,8 @@ workflows:
             cmake -B build \
               -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
               -DCMAKE_SYSTEM_NAME=iOS \
+              -DCMAKE_OSX_SYSROOT="$IOS_SDK" \
+              -DCMAKE_C_COMPILER="$IOS_CC" \
               -DCMAKE_OSX_ARCHITECTURES=arm64 \
               -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
               -DCMAKE_INSTALL_PREFIX="$IOS_PREFIX" \
