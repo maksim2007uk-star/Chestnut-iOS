@@ -136,23 +136,24 @@ workflows:
           JOBS=$(sysctl -n hw.ncpu)
           export PKG_CONFIG_LIBDIR="$IOS_PREFIX/lib/pkgconfig"
           export PKG_CONFIG_PATH="$IOS_PREFIX/lib/pkgconfig"
+          FAILED=""
 
           echo "=== 1/7 libgpg-error ==="
-          cd "$CM_BUILD_DIR/src-cache/libgpg-error"
-          CC="$IOS_CC" CC_FOR_BUILD="$HOST_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
-            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
-            ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
-            --enable-static --disable-shared --disable-nls --disable-doc --disable-tests --disable-languages
-          make -j"$JOBS" && make install
+          ( cd "$CM_BUILD_DIR/src-cache/libgpg-error" && \
+            CC="$IOS_CC" CC_FOR_BUILD="$HOST_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
+              CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+              ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
+              --enable-static --disable-shared --disable-nls --disable-doc --disable-tests --disable-languages && \
+            make -j"$JOBS" && make install ) || { echo ">>> FAILED: libgpg-error"; FAILED="$FAILED libgpg-error"; }
 
           echo "=== 2/7 libgcrypt ==="
-          cd "$CM_BUILD_DIR/src-cache/libgcrypt"
-          CC="$IOS_CC" CC_FOR_BUILD="$HOST_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
-            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
-            ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
-            --enable-static --disable-shared --disable-doc --disable-asm \
-            --with-libgpg-error-prefix="$IOS_PREFIX"
-          make -j"$JOBS" && make install
+          ( cd "$CM_BUILD_DIR/src-cache/libgcrypt" && \
+            CC="$IOS_CC" CC_FOR_BUILD="$HOST_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
+              CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+              ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
+              --enable-static --disable-shared --disable-doc --disable-asm \
+              --with-libgpg-error-prefix="$IOS_PREFIX" && \
+            make -j"$JOBS" && make install ) || { echo ">>> FAILED: libgcrypt"; FAILED="$FAILED libgcrypt"; }
 
           echo "=== 3/7 zlib (system iOS SDK) ==="
           ZVER=$(awk '/#define ZLIB_VERSION/ { gsub(/"/, "", $3); print $3; exit }' "$IOS_SDK/usr/include/zlib.h")
@@ -160,50 +161,54 @@ workflows:
           echo "Created zlib.pc (version ${ZVER:-1.2.12})"
 
           echo "=== 4/7 libffi ==="
-          cd "$CM_BUILD_DIR/src-cache/libffi"
-          CC="$IOS_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
-            CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
-            ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
-            --enable-static --disable-shared --disable-docs
-          make -j"$JOBS" && make install
+          ( cd "$CM_BUILD_DIR/src-cache/libffi" && \
+            CC="$IOS_CC" AR="$IOS_AR" RANLIB="$IOS_RANLIB" \
+              CFLAGS="$IOS_CFLAGS" LDFLAGS="$IOS_LDFLAGS" \
+              ./configure --host=aarch64-apple-darwin --prefix="$IOS_PREFIX" \
+              --enable-static --disable-shared --disable-docs && \
+            make -j"$JOBS" && make install ) || { echo ">>> FAILED: libffi"; FAILED="$FAILED libffi"; }
 
           echo "=== 5/7 pcre2 ==="
-          cd "$CM_BUILD_DIR/src-cache/pcre2"
-          cmake -B build \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
-            -DCMAKE_INSTALL_PREFIX="$IOS_PREFIX" \
-            -DBUILD_SHARED_LIBS=OFF \
-            -DPCRE2_BUILD_PCRE2_8=ON \
-            -DPCRE2_BUILD_TESTS=OFF \
-            -DPCRE2_BUILD_PCRE2GREP=OFF \
-            -DPCRE2_SUPPORT_JIT=OFF
-          cmake --build build -j"$JOBS" && cmake --install build
+          ( cd "$CM_BUILD_DIR/src-cache/pcre2" && \
+            cmake -B build \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DCMAKE_SYSTEM_NAME=iOS \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+              -DCMAKE_INSTALL_PREFIX="$IOS_PREFIX" \
+              -DBUILD_SHARED_LIBS=OFF \
+              -DPCRE2_BUILD_PCRE2_8=ON \
+              -DPCRE2_BUILD_TESTS=OFF \
+              -DPCRE2_BUILD_PCRE2GREP=OFF \
+              -DPCRE2_SUPPORT_JIT=OFF && \
+            cmake --build build -j"$JOBS" && cmake --install build ) || { echo ">>> FAILED: pcre2"; FAILED="$FAILED pcre2"; }
 
           echo "=== 6/7 glib ==="
-          cd "$CM_BUILD_DIR/src-cache/glib"
-          meson setup build --cross-file "$CM_BUILD_DIR/ios-arm64.ini" \
-            --prefix="$IOS_PREFIX" --default-library=static \
-            -Dtests=false -Dman-pages=disabled -Dintrospection=disabled \
-            -Dnls=disabled -Dlibmount=disabled -Dselinux=disabled -Dxattr=false \
-            -Dlibelf=disabled -Dsysprof=disabled -Ddtrace=false -Dglib_assert=false
-          ninja -C build -j"$JOBS" && ninja -C build install
+          ( cd "$CM_BUILD_DIR/src-cache/glib" && \
+            meson setup build --cross-file "$CM_BUILD_DIR/ios-arm64.ini" \
+              --prefix="$IOS_PREFIX" --default-library=static \
+              -Dtests=false -Dman-pages=disabled -Dintrospection=disabled \
+              -Dnls=disabled -Dlibmount=disabled -Dselinux=disabled -Dxattr=false \
+              -Dlibelf=disabled -Dsysprof=disabled -Ddtrace=false -Dglib_assert=false && \
+            ninja -C build -j"$JOBS" && ninja -C build install ) || { echo ">>> FAILED: glib"; FAILED="$FAILED glib"; }
 
           echo "=== 7/7 pixman ==="
-          cd "$CM_BUILD_DIR/src-cache/pixman"
-          meson setup build --cross-file "$CM_BUILD_DIR/ios-arm64.ini" \
-            --prefix="$IOS_PREFIX" --default-library=static \
-            -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled \
-            -Dopenmp=disabled -Darm-simd=disabled
-          ninja -C build -j"$JOBS" && ninja -C build install
+          ( cd "$CM_BUILD_DIR/src-cache/pixman" && \
+            meson setup build --cross-file "$CM_BUILD_DIR/ios-arm64.ini" \
+              --prefix="$IOS_PREFIX" --default-library=static \
+              -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled \
+              -Dopenmp=disabled -Darm-simd=disabled && \
+            ninja -C build -j"$JOBS" && ninja -C build install ) || { echo ">>> FAILED: pixman"; FAILED="$FAILED pixman"; }
 
           echo "=== Built libraries ==="
           ls -lh "$IOS_PREFIX/lib"
+          if [ -n "$FAILED" ]; then
+            echo ">>> FAILED LIBRARIES:$FAILED"
+            exit 1
+          fi
           cd "$CM_BUILD_DIR"
           tar -czf ios-engine-deps-arm64.tar.gz ios-prefix
-
+          
       - name: Probe qemu-ios configure for iOS
         script: |
           set -euo pipefail
