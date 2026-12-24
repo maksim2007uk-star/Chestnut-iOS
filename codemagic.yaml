@@ -373,15 +373,35 @@ workflows:
           SCRIPT="$CM_BUILD_DIR/qemu-ios/contrib/macos-app/make-dylib-ios.sh"
           cp "$CM_BUILD_DIR/qemu-ios/contrib/macos-app/make-dylib-macos.sh" "$SCRIPT"
           python3 - <<'PY'
-          import os, pathlib, subprocess
-          sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
-          p = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/contrib/macos-app/make-dylib-ios.sh"
-          t = p.read_text()
-          old = "-mmacosx-version-min=12.0"
-          assert old in t, "macOS min flag not found"
-          t = t.replace(old, f'-arch arm64 -isysroot "{sdk}" -miphoneos-version-min=16.0')
-          p.write_text(t)
-          print("Patched make-dylib-ios.sh for iOS SDK:", sdk)
+          import os, pathlib
+          root = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/hw/arm"
+          p = root / "gles-host.c"
+          text = p.read_text()
+          needle = "#include <OpenGLES/ES1/glext.h>\n"
+          assert needle in text, "needle not found in gles-host.c"
+          shim = needle + """#include <OpenGLES/ES3/gl.h>
+          #include <OpenGLES/ES2/glext.h>
+          #ifndef GL_UNSIGNED_SHORT_4_4_4_4_REV
+          #define GL_UNSIGNED_SHORT_4_4_4_4_REV 0x8365
+          #endif
+          #ifndef GL_UNSIGNED_SHORT_1_5_5_5_REV
+          #define GL_UNSIGNED_SHORT_1_5_5_5_REV 0x8366
+          #endif
+          #ifndef GL_UNSIGNED_INT_8_8_8_8
+          #define GL_UNSIGNED_INT_8_8_8_8 0x8035
+          #endif
+          #ifndef GL_UNSIGNED_INT_8_8_8_8_REV
+          #define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
+          #endif
+          static inline void gles_eagl_clip_plane(GLenum plane, const double *value)
+          {
+              GLfloat f[4] = { (GLfloat)value[0], (GLfloat)value[1], (GLfloat)value[2], (GLfloat)value[3] };
+              glClipPlanef(plane, f);
+          }
+          #define glClipPlane gles_eagl_clip_plane
+          """
+          p.write_text(text.replace(needle, shim, 1))
+          print("Patched gles-host.c for native iOS OpenGLES ES1+ES3")
           PY
 
           bash "$SCRIPT" "$CM_BUILD_DIR/qemu-build"
