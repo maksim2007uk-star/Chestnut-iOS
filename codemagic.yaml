@@ -253,3 +253,98 @@ workflows:
       - ios-engine-deps-arm64.tar.gz
       - qemu-build/meson-logs/meson-log.txt
       - src-cache/glib/build/meson-logs/meson-log.txt
+
+  ios-engine:
+    name: iOS Engine (libqemu-arm.dylib)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    scripts:
+      - name: Fetch prebuilt iOS deps and tools
+        script: |
+          set -euo pipefail
+          curl -fSL "https://github.com/maksim2007uk-star/Chestnut-iOS/releases/download/ios-deps-v1/ios-engine-deps-arm64.tar.gz" -o "$CM_BUILD_DIR/ios-deps.tar.gz"
+          tar -xzf "$CM_BUILD_DIR/ios-deps.tar.gz" -C "$CM_BUILD_DIR"
+          ls -lh "$CM_BUILD_DIR/ios-prefix/lib"
+          brew install ninja pkg-config jq > /dev/null
+          python3 -m venv "$CM_BUILD_DIR/py-venv"
+          "$CM_BUILD_DIR/py-venv/bin/pip" install -q meson packaging
+
+      - name: Clone qemu-ios (develop) and subprojects
+        script: |
+          set -euo pipefail
+          export PATH="$CM_BUILD_DIR/py-venv/bin:$PATH"
+          rm -rf "$CM_BUILD_DIR/qemu-ios"
+          git clone --depth 1 --branch develop https://github.com/blake-lucas/qemu-ios.git "$CM_BUILD_DIR/qemu-ios"
+          cd "$CM_BUILD_DIR/qemu-ios"
+          meson subprojects download berkeley-softfloat-3 berkeley-testfloat-3 keycodemapdb dtc slirp
+
+      - name: Configure and compile qemu-ios for iOS arm64
+        script: |
+          set -euo pipefail
+          export PATH="$CM_BUILD_DIR/py-venv/bin:$PATH"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CLANG=$(xcrun --sdk iphoneos --find clang)
+          CLANGXX=$(xcrun --sdk iphoneos --find clang++)
+          HOST_CC=$(xcrun --sdk macosx --find clang)
+          PREFIX="$CM_BUILD_DIR/ios-prefix"
+          JOBS=$(sysctl -n hw.ncpu)
+
+          IOS_CFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0 -O2 -fPIC"
+          IOS_LDFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0"
+
+          export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+
+          mkdir -p "$CM_BUILD_DIR/qemu-build"
+          cd "$CM_BUILD_DIR/qemu-build"
+
+          "$CM_BUILD_DIR/qemu-ios/configure" \
+            --target-list=arm-softmmu \
+            --without-default-features \
+            --without-default-devices \
+            --with-devices-arm=portable \
+            --enable-tcg \
+            --enable-pixman \
+            --enable-gcrypt \
+            --enable-slirp \
+            --disable-cocoa \
+            --disable-docs \
+            --disable-tools \
+            --disable-werror \
+            --disable-pie \
+            --audio-drv-list= \
+            --cross-prefix= \
+            --host-cc="$HOST_CC" \
+            --cpu=aarch64 \
+            --python="$CM_BUILD_DIR/py-venv/bin/python3" \
+            --cc="$CLANG" \
+            --cxx="$CLANGXX" \
+            --objcc="$CLANG" \
+            --extra-cflags="$IOS_CFLAGS -DQEMU_IOS_PORTABLE_CRYPTO -I$PREFIX/include" \
+            --extra-ldflags="$IOS_LDFLAGS -L$PREFIX/lib"
+
+          echo "=== Running ninja qemu-system-arm ==="
+          ninja -j"$JOBS" -d keeprsp qemu-system-arm > ninja.log 2>&1 || {
+            echo "=== Errors found ==="
+            grep -n -m30 -E "error:|fatal error:|Undefined symbols|ld: " ninja.log || true
+            echo "=== Tail of ninja.log ==="
+            tail -40 ninja.log
+            exit 1
+          }
+          echo "=== ninja succeeded! ==="
+          ls -lh qemu-system-arm*
+
+      - name: Test linking libqemu-arm.dylib
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/qemu-build"
+          bash "$CM_BUILD_DIR/qemu-ios/contrib/macos-app/make-dylib-macos.sh" "$CM_BUILD_DIR/qemu-build" || {
+            echo "make-dylib-macos.sh failed (expected if it needs iOS flags) - rsp saved in artifacts"
+            exit 1
+          }
+          ls -lh libqemu-arm.dylib
+          otool -L libqemu-arm.dylib
+    artifacts:
+      - qemu-build/libqemu-arm.dylib
+      - qemu-build/ninja.log
+      - qemu-build/qemu-system-arm.rsp
