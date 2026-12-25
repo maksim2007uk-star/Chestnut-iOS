@@ -212,7 +212,7 @@ workflows:
           fi
           cd "$CM_BUILD_DIR"
           tar -czf ios-engine-deps-arm64.tar.gz ios-prefix
-          
+
       - name: Probe qemu-ios configure for iOS
         script: |
           set -euo pipefail
@@ -326,7 +326,7 @@ workflows:
           """
           p.write_text(text.replace(needle, shim, 1))
           print("Patched gles-host.c for native iOS OpenGLES ES1+ES3")
-          
+
           r = root / "tcg/region.c"
           rt = r.read_text()
           target = "static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)\n{\n    ERRP_GUARD();\n    int prot, flags;\n"
@@ -340,9 +340,10 @@ workflows:
               '    fprintf(stderr, "[tcg] splitwx_vmremap OK size=%zu rw=%p rx=%p\\n", size, (void *)buf_rw, (void *)buf_rx);\n    tcg_splitwx_diff = buf_rx - buf_rw;',
               1,
           )
-          
           r.write_text(rt)
           print("Patched tcg/region.c (splitwx=1, bypassed iOS 26 TXM trap for A15)")
+          PY
+
           mkdir -p "$CM_BUILD_DIR/qemu-build"
           cd "$CM_BUILD_DIR/qemu-build"
 
@@ -382,7 +383,7 @@ workflows:
           }
           echo "=== ninja succeeded! ==="
           ls -lh qemu-system-arm*
-          
+
       - name: Test linking libqemu-arm.dylib
         script: |
           set -euo pipefail
@@ -413,11 +414,11 @@ workflows:
           otool -l libqemu-arm.dylib | grep -m1 -A4 LC_BUILD_VERSION || true
           echo "=== Linked libraries ==="
           otool -L libqemu-arm.dylib
-          
     artifacts:
       - qemu-build/libqemu-arm.dylib
       - qemu-build/ninja.log
       - qemu-build/qemu-system-arm.rsp
+
   ios-ipa:
     name: Build Chestnut iOS IPA
     instance_type: mac_mini_m2
