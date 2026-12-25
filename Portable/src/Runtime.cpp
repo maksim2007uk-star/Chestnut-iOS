@@ -40,6 +40,9 @@
 #ifdef __linux__
 #include <sched.h>
 #endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 namespace lt {
 /*
  * Keep the engine on the high-capacity cores of a heterogeneous (big.LITTLE)
@@ -904,6 +907,9 @@ lt_status lt_runtime_create(const lt_runtime_config *c, lt_runtime **out, lt_err
             runtime->frame_log = fopen(log, "a");
 #ifdef SYS_memfd_create
         runtime->frame_fd = int(syscall(SYS_memfd_create, "lighttouch-frame", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+        // iOS sandbox blocks shm_open; everything runs in one process, so anonymous mmap suffices.
+        runtime->frame_fd = -1;
 #elif defined(__APPLE__)
         // No memfd: a POSIX shared memory object unlinked at once is as private (names are at most 31 bytes).
         {
@@ -924,6 +930,13 @@ lt_status lt_runtime_create(const lt_runtime_config *c, lt_runtime **out, lt_err
         // Nothing reopens the frame by descriptor here (lt_runtime_frame_fd is unsupported): private memory does.
         runtime->shared = static_cast<lt_shared_frame *>(std::calloc(1, runtime->mapping_bytes));
         lt::io(runtime->shared != nullptr, "allocate frame memory");
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+        runtime->shared = static_cast<lt_shared_frame *>(
+            mmap(nullptr, runtime->mapping_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+        if (runtime->shared == MAP_FAILED) {
+            runtime->shared = nullptr;
+            throw lt::Failure(LT_IO, "map anonymous frame memory");
+        }
 #else
         lt::io(runtime->frame_fd >= 0, "private frame memfd");
         lt::io(lt::os::ftruncate(runtime->frame_fd, int64_t(runtime->mapping_bytes)) == 0, "size frame memfd");
