@@ -289,16 +289,17 @@ workflows:
           PREFIX="$CM_BUILD_DIR/ios-prefix"
           JOBS=$(sysctl -n hw.ncpu)
 
-          IOS_CFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0 -O2 -fPIC -DGLES_SILENCE_DEPRECATION -ferror-limit=0"
+          IOS_CFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0 -O2 -fPIC -DGLES_SILENCE_DEPRECATION"
           IOS_LDFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0"
 
           export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-          
+
           python3 - <<'PY'
           import os, pathlib
-          root = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/hw/arm"
-          p = root / "gles-host.c"
+          root = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios"
+
+          p = root / "hw/arm/gles-host.c"
           text = p.read_text()
           needle = "#include <OpenGLES/ES1/glext.h>\n"
           assert needle in text, "needle not found in gles-host.c"
@@ -325,9 +326,16 @@ workflows:
           """
           p.write_text(text.replace(needle, shim, 1))
           print("Patched gles-host.c for native iOS OpenGLES ES1+ES3")
+
+          r = root / "tcg/region.c"
+          rt = r.read_text()
+          target = "static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)\n{\n    ERRP_GUARD();\n    int prot, flags;\n"
+          assert target in rt, "alloc_code_gen_buffer not found in tcg/region.c"
+          rt = rt.replace(target, target + "#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR\n    if (splitwx == 0) {\n        splitwx = 1;\n    }\n#endif\n", 1)
+          r.write_text(rt)
+          print("Patched tcg/region.c to force splitwx on iOS")
           PY
-          echo "=== gles-host-eagl.c ==="
-          cat -n "$CM_BUILD_DIR/qemu-ios/hw/arm/gles-host-eagl.c"
+
           mkdir -p "$CM_BUILD_DIR/qemu-build"
           cd "$CM_BUILD_DIR/qemu-build"
 
