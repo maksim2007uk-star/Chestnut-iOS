@@ -14,6 +14,7 @@ targets:
     platform: iOS
     sources:
       - path: Chestnut
+      - path: Assets.xcassets
     dependencies:
       - sdk: libc++.tbd
       - sdk: libz.tbd
