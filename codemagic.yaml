@@ -326,16 +326,23 @@ workflows:
           """
           p.write_text(text.replace(needle, shim, 1))
           print("Patched gles-host.c for native iOS OpenGLES ES1+ES3")
-
+          
           r = root / "tcg/region.c"
           rt = r.read_text()
           target = "static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)\n{\n    ERRP_GUARD();\n    int prot, flags;\n"
           assert target in rt, "alloc_code_gen_buffer not found in tcg/region.c"
           rt = rt.replace(target, target + "#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR\n    if (splitwx == 0) {\n        splitwx = 1;\n    }\n#endif\n", 1)
+          ios26 = "if (__builtin_available(iOS 26, visionOS 26, watchOS 26, tvOS 26, *))"
+          assert ios26 in rt, "iOS 26 check not found in tcg/region.c"
+          rt = rt.replace(ios26, "if (0)")
+          rt = rt.replace(
+              "    tcg_splitwx_diff = buf_rx - buf_rw;",
+              '    fprintf(stderr, "[tcg] splitwx_vmremap OK size=%zu rw=%p rx=%p\\n", size, (void *)buf_rw, (void *)buf_rx);\n    tcg_splitwx_diff = buf_rx - buf_rw;',
+              1,
+          )
+          
           r.write_text(rt)
-          print("Patched tcg/region.c to force splitwx on iOS")
-          PY
-
+          print("Patched tcg/region.c (splitwx=1, bypassed iOS 26 TXM trap for A15)")
           mkdir -p "$CM_BUILD_DIR/qemu-build"
           cd "$CM_BUILD_DIR/qemu-build"
 
@@ -394,6 +401,9 @@ workflows:
           old = "-mmacosx-version-min=12.0"
           assert old in t, "macOS min flag not found"
           t = t.replace(old, f'-arch arm64 -isysroot "{sdk}" -miphoneos-version-min=16.0')
+          extra_syms = "\n_qemu_ios_state_save\n_qemu_ios_state_load\n_qemu_ios_state_resume\n_qemu_ios_state_ram_bytes\n"
+          if "_qemu_ios_state_save" not in t:
+              t = t.replace("\nSYMS\n", extra_syms + "SYMS\n", 1)
           p.write_text(t)
           print("Patched make-dylib-ios.sh for iOS SDK:", sdk)
           PY
