@@ -484,3 +484,245 @@ workflows:
           ls -lh Chestnut-iOS-unsigned.ipa
     artifacts:
       - iOS/dist/Chestnut-iOS-unsigned.ipa
+
+ios-full:
+    name: Build Full Chestnut iOS IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    scripts:
+      - name: Fetch iOS deps and install tools
+        script: |
+          set -euo pipefail
+          curl -fSL "https://github.com/maksim2007uk-star/Chestnut-iOS/releases/download/ios-deps-v1/ios-engine-deps-arm64.tar.gz" -o "$CM_BUILD_DIR/ios-deps.tar.gz"
+          tar -xzf "$CM_BUILD_DIR/ios-deps.tar.gz" -C "$CM_BUILD_DIR"
+          brew install ninja pkg-config jq xcodegen > /dev/null
+          python3 -m venv "$CM_BUILD_DIR/py-venv"
+          "$CM_BUILD_DIR/py-venv/bin/pip" install -q meson packaging
+          export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-ios
+          rustup default 1.99.1
+
+      - name: Clone qemu-ios, patch GLES + TCG diagnostics, and build libqemu-arm.dylib
+        script: |
+          set -euo pipefail
+          export PATH="$CM_BUILD_DIR/py-venv/bin:$PATH"
+          rm -rf "$CM_BUILD_DIR/qemu-ios" "$CM_BUILD_DIR/qemu-build"
+          git clone --depth 1 --branch develop https://github.com/blake-lucas/qemu-ios.git "$CM_BUILD_DIR/qemu-ios"
+          cd "$CM_BUILD_DIR/qemu-ios"
+          meson subprojects download berkeley-softfloat-3 berkeley-testfloat-3 keycodemapdb dtc slirp
+
+          python3 - <<'PY'
+          import os, pathlib, re
+          root = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios"
+
+          # 1. Native iOS OpenGLES ES1 + ES3
+          p = root / "hw/arm/gles-host.c"
+          text = p.read_text()
+          needle = "#include <OpenGLES/ES1/glext.h>\n"
+          assert needle in text, "needle not found in gles-host.c"
+          shim = needle + """#include <OpenGLES/ES3/gl.h>
+          #include <OpenGLES/ES2/glext.h>
+          #ifndef GL_UNSIGNED_SHORT_4_4_4_4_REV
+          #define GL_UNSIGNED_SHORT_4_4_4_4_REV 0x8365
+          #endif
+          #ifndef GL_UNSIGNED_SHORT_1_5_5_5_REV
+          #define GL_UNSIGNED_SHORT_1_5_5_5_REV 0x8366
+          #endif
+          #ifndef GL_UNSIGNED_INT_8_8_8_8
+          #define GL_UNSIGNED_INT_8_8_8_8 0x8035
+          #endif
+          #ifndef GL_UNSIGNED_INT_8_8_8_8_REV
+          #define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
+          #endif
+          static inline void gles_eagl_clip_plane(GLenum plane, const double *value)
+          {
+              GLfloat f[4] = { (GLfloat)value[0], (GLfloat)value[1], (GLfloat)value[2], (GLfloat)value[3] };
+              glClipPlanef(plane, f);
+          }
+          #define glClipPlane gles_eagl_clip_plane
+          """
+          p.write_text(text.replace(needle, shim, 1))
+
+          # 2. TCG splitwx on iOS + safe 128 MB cap + exact step logs + bypass iOS 26 brk #0x69 for A15
+          r = root / "tcg/region.c"
+          rt = r.read_text()
+          target = "static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)\n{\n    ERRP_GUARD();\n    int prot, flags;\n"
+          assert target in rt, "alloc_code_gen_buffer not found"
+          rt = rt.replace(
+              target,
+              target + "#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR\n    if (splitwx == 0) { splitwx = 1; }\n#endif\n",
+              1,
+          )
+          ios26 = "if (__builtin_available(iOS 26, visionOS 26, watchOS 26, tvOS 26, *))"
+          assert ios26 in rt, "iOS 26 check not found"
+          rt = rt.replace(ios26, "if (0)")
+          rt = rt.replace(
+              "    /* Map the read-write portion via normal anon memory. */",
+              '    fprintf(stderr, "[tcg] 1: vmremap enter size=%zu\\n", size);\n    /* Map the read-write portion via normal anon memory. */',
+              1,
+          )
+          rt = rt.replace(
+              "    buf_rw = (mach_vm_address_t)region.start_aligned;",
+              '    buf_rw = (mach_vm_address_t)region.start_aligned;\n    fprintf(stderr, "[tcg] 2: anon RW OK rw=%p\\n", (void *)buf_rw);',
+              1,
+          )
+          rt = rt.replace(
+              "    if (ret != KERN_SUCCESS) {",
+              '    fprintf(stderr, "[tcg] 3: mach_vm_remap ret=%d rx=%p\\n", ret, (void *)buf_rx);\n    if (ret != KERN_SUCCESS) {',
+              1,
+          )
+          rt = rt.replace(
+              "    tcg_splitwx_diff = buf_rx - buf_rw;",
+              '    fprintf(stderr, "[tcg] 4: mprotect RX OK, splitwx ready\\n");\n    tcg_splitwx_diff = buf_rx - buf_rw;',
+              1,
+          )
+          cap_target = "    if (tb_size > MAX_CODE_GEN_BUFFER_SIZE) {\n        tb_size = MAX_CODE_GEN_BUFFER_SIZE;\n    }\n"
+          if cap_target in rt:
+              rt = rt.replace(
+                  cap_target,
+                  cap_target + "#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR\n    if (tb_size > (128u * 1024u * 1024u)) { tb_size = 128u * 1024u * 1024u; }\n#endif\n",
+                  1,
+              )
+          r.write_text(rt)
+
+          # 3. Log qemu_ios_main entry
+          ep = root / "contrib/ios-app/qemu-ios-entry.c"
+          if ep.is_file():
+              et = ep.read_text()
+              et2, n = re.subn(
+                  r'(int\s+qemu_ios_main\s*\([^)]*\)\s*\{)',
+                  r'\1\n    fprintf(stderr, "[qemu] qemu_ios_main enter argc=%d\\n", argc);',
+                  et,
+                  count=1,
+              )
+              if n:
+                  ep.write_text(et2)
+                  print("Added qemu_ios_main log")
+          print("All qemu-ios patches applied!")
+          PY
+
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CLANG=$(xcrun --sdk iphoneos --find clang)
+          CLANGXX=$(xcrun --sdk iphoneos --find clang++)
+          HOST_CC=$(xcrun --sdk macosx --find clang)
+          PREFIX="$CM_BUILD_DIR/ios-prefix"
+          JOBS=$(sysctl -n hw.ncpu)
+          IOS_CFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0 -O2 -fPIC -DGLES_SILENCE_DEPRECATION"
+          IOS_LDFLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0"
+          export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+
+          mkdir -p "$CM_BUILD_DIR/qemu-build"
+          cd "$CM_BUILD_DIR/qemu-build"
+          "$CM_BUILD_DIR/qemu-ios/configure" \
+            --target-list=arm-softmmu \
+            --without-default-features \
+            --without-default-devices \
+            --with-devices-arm=portable \
+            --enable-tcg \
+            --enable-pixman \
+            --enable-gcrypt \
+            --enable-slirp \
+            --disable-cocoa \
+            --disable-docs \
+            --disable-tools \
+            --disable-werror \
+            --disable-pie \
+            --audio-drv-list= \
+            --cross-prefix= \
+            --host-cc="$HOST_CC" \
+            --cpu=aarch64 \
+            --python="$CM_BUILD_DIR/py-venv/bin/python3" \
+            --cc="$CLANG" \
+            --cxx="$CLANGXX" \
+            --objcc="$CLANG" \
+            --extra-cflags="$IOS_CFLAGS -DQEMU_IOS_PORTABLE_CRYPTO -I$PREFIX/include" \
+            --extra-ldflags="$IOS_LDFLAGS -L$PREFIX/lib -lgpg-error"
+
+          ninja -j"$JOBS" -d keeprsp qemu-system-arm > ninja.log 2>&1 || {
+            grep -n -m30 -E "error:|fatal error:|Undefined symbols|ld: " ninja.log || true
+            tail -40 ninja.log
+            exit 1
+          }
+
+          SCRIPT="$CM_BUILD_DIR/qemu-ios/contrib/macos-app/make-dylib-ios.sh"
+          cp "$CM_BUILD_DIR/qemu-ios/contrib/macos-app/make-dylib-macos.sh" "$SCRIPT"
+          python3 - <<'PY'
+          import os, pathlib, subprocess
+          sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+          p = pathlib.Path(os.environ["CM_BUILD_DIR"]) / "qemu-ios/contrib/macos-app/make-dylib-ios.sh"
+          t = p.read_text()
+          t = t.replace("-mmacosx-version-min=12.0", f'-arch arm64 -isysroot "{sdk}" -miphoneos-version-min=16.0')
+          extra_syms = "\n_qemu_ios_state_save\n_qemu_ios_state_load\n_qemu_ios_state_resume\n_qemu_ios_state_ram_bytes\n"
+          if "_qemu_ios_state_save" not in t:
+              t = t.replace("\nSYMS\n", extra_syms + "SYMS\n", 1)
+          p.write_text(t)
+          PY
+          bash "$SCRIPT" "$CM_BUILD_DIR/qemu-build"
+          mkdir -p "$CM_BUILD_DIR/iOS/Vendor"
+          cp "$CM_BUILD_DIR/qemu-build/libqemu-arm.dylib" "$CM_BUILD_DIR/iOS/Vendor/libqemu-arm.dylib"
+          shasum -a 256 "$CM_BUILD_DIR/iOS/Vendor/libqemu-arm.dylib"
+
+      - name: Build liblighttouch_ios.a, fix AppIcon, and package IPA
+        script: |
+          set -euo pipefail
+          export CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          export CC_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang)
+          export CXX_aarch64_apple_ios=$(xcrun --sdk iphoneos --find clang++)
+          export AR_aarch64_apple_ios=$(xcrun --sdk iphoneos --find ar)
+          export RANLIB_aarch64_apple_ios=$(xcrun --sdk iphoneos --find ranlib)
+          export CFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0"
+          export CXXFLAGS_aarch64_apple_ios="-arch arm64 -isysroot $SDK -miphoneos-version-min=16.0"
+          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+
+          cd "$CM_BUILD_DIR"
+          cargo build --release --target aarch64-apple-ios -p lighttouch-ios --features lighttouch-core/vendored-openssl
+          cp "$CM_BUILD_DIR/target/aarch64-apple-ios/release/liblighttouch_ios.a" "$CM_BUILD_DIR/iOS/Vendor/liblighttouch_ios.a"
+
+          # Fix AppIcon catalog strictly
+          ICON_DIR="$CM_BUILD_DIR/iOS/Assets.xcassets/AppIcon.appiconset"
+          mkdir -p "$ICON_DIR"
+          rm -f "$ICON_DIR/placeholder"
+          if [ -f "$ICON_DIR/AppIcon.png" ]; then
+            sips -s format png -z 1024 1024 "$ICON_DIR/AppIcon.png" --out "$ICON_DIR/AppIcon.png"
+          elif [ -f "$CM_BUILD_DIR/iOS/Assets.xcassets/AppIcon.png" ]; then
+            sips -s format png -z 1024 1024 "$CM_BUILD_DIR/iOS/Assets.xcassets/AppIcon.png" --out "$ICON_DIR/AppIcon.png"
+          else
+            echo "::WARNING:: AppIcon.png not found!"
+          fi
+          python3 -c 'import json,os; d=os.environ["CM_BUILD_DIR"]+"/iOS/Assets.xcassets"; open(d+"/Contents.json","w").write(json.dumps({"info":{"author":"xcode","version":1}},indent=2)); open(d+"/AppIcon.appiconset/Contents.json","w").write(json.dumps({"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}},indent=2))'
+          ls -la "$ICON_DIR"
+
+          cd "$CM_BUILD_DIR/iOS"
+          xcodegen generate
+          xcodebuild \
+            -project Chestnut.xcodeproj \
+            -scheme Chestnut \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            SYMROOT="$CM_BUILD_DIR/iOS/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          APP="$CM_BUILD_DIR/iOS/build/Release-iphoneos/Chestnut.app"
+          echo "=== Verify bundle contents ==="
+          ls -lh "$APP" "$APP/Frameworks"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$APP/Info.plist" || true
+
+          mkdir -p "$CM_BUILD_DIR/iOS/dist/Payload"
+          cp -R "$APP" "$CM_BUILD_DIR/iOS/dist/Payload/"
+          cd "$CM_BUILD_DIR/iOS/dist"
+          rm -f Chestnut-iOS-unsigned.ipa
+          zip -r Chestnut-iOS-unsigned.ipa Payload
+          ls -lh Chestnut-iOS-unsigned.ipa
+    artifacts:
+      - iOS/dist/Chestnut-iOS-unsigned.ipa
