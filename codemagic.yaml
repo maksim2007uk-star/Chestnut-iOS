@@ -602,6 +602,31 @@ workflows:
               if n:
                   ep.write_text(et2)
                   print("Added qemu_ios_main log")
+
+          # 4. Allow booting without libavcodec (AMC audio decode) for first bring-up
+          amc = root / "hw/arm/ipod_touch_amc.c"
+          at = amc.read_text()
+          amc_msg = "AMC decoding requires a build with libavcodec support"
+          assert amc_msg in at, "AMC message not found in ipod_touch_amc.c"
+          amc_lines = at.splitlines()
+          for idx, line in enumerate(amc_lines):
+              if amc_msg in line:
+                  print("=== ipod_touch_amc.c context ===")
+                  for j in range(max(0, idx - 6), min(len(amc_lines), idx + 6)):
+                      print(f"{j+1}: {amc_lines[j]}")
+          at2 = re.sub(
+              r'error_setg\s*\(\s*[^,]+,\s*"AMC decoding requires a build with libavcodec support"\s*\)\s*;',
+              lambda _: 'fprintf(stderr, "[amc] disabled (no libavcodec)\\n");',
+              at,
+          )
+          at2 = re.sub(
+              r'error_report\s*\(\s*"AMC decoding requires a build with libavcodec support"\s*\)\s*;',
+              lambda _: 'fprintf(stderr, "[amc] disabled (no libavcodec)\\n");',
+              at2,
+          )
+          assert at2 != at, "AMC patch did not match error_setg/error_report"
+          amc.write_text(at2)
+          print("Patched ipod_touch_amc.c (warn instead of fatal without libavcodec)")
           print("All qemu-ios patches applied!")
           PY
 
