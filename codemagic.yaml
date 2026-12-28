@@ -547,7 +547,7 @@ workflows:
           """
           p.write_text(text.replace(needle, shim, 1))
 
-          # 2. TCG splitwx on iOS + safe 128 MB cap + exact step logs + bypass iOS 26 brk #0x69 for A15
+          # 2. TCG splitwx on iOS + safe 128 MB cap + exact step logs in Darwin function + bypass iOS 26 brk #0x69
           r = root / "tcg/region.c"
           rt = r.read_text()
           target = "static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)\n{\n    ERRP_GUARD();\n    int prot, flags;\n"
@@ -575,9 +575,11 @@ workflows:
               '    fprintf(stderr, "[tcg] 3: mach_vm_remap ret=%d rx=%p\\n", ret, (void *)buf_rx);\n    if (ret != KERN_SUCCESS) {',
               1,
           )
+          darwin_end = "    tcg_splitwx_diff = buf_rx - buf_rw;\n    return PROT_READ | PROT_WRITE;\n}\n#endif /* CONFIG_DARWIN */"
+          assert darwin_end in rt, "darwin end anchor not found in tcg/region.c"
           rt = rt.replace(
-              "    tcg_splitwx_diff = buf_rx - buf_rw;",
-              '    fprintf(stderr, "[tcg] 4: mprotect RX OK, splitwx ready\\n");\n    tcg_splitwx_diff = buf_rx - buf_rw;',
+              darwin_end,
+              '    fprintf(stderr, "[tcg] 4: mprotect RX OK, splitwx ready\\n");\n' + darwin_end,
               1,
           )
           cap_target = "    if (tb_size > MAX_CODE_GEN_BUFFER_SIZE) {\n        tb_size = MAX_CODE_GEN_BUFFER_SIZE;\n    }\n"
@@ -587,21 +589,43 @@ workflows:
                   cap_target + "#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR\n    if (tb_size > (128u * 1024u * 1024u)) { tb_size = 128u * 1024u * 1024u; }\n#endif\n",
                   1,
               )
+          # Safe helper for heartbeat thread without header conflicts
+          rt += "\nunsigned long long qemu_ios_tcg_bytes_dbg(void);\nunsigned long long qemu_ios_tcg_bytes_dbg(void) { return (unsigned long long)tcg_code_size(); }\n"
           r.write_text(rt)
 
-          # 3. Log qemu_ios_main entry
+          # 3. Log qemu_ios_main entry + argv + 2s heartbeat (tcg bytes, ready, sleep, frame, ser)
           ep = root / "contrib/ios-app/qemu-ios-entry.c"
           if ep.is_file():
               et = ep.read_text()
+              hb_code = """
+          #include <pthread.h>
+          #include <unistd.h>
+          extern unsigned long long qemu_ios_tcg_bytes_dbg(void);
+          extern bool qemu_ios_ui_ready(void);
+          extern bool qemu_ios_ui_display_sleeping(void);
+          extern bool qemu_ios_ui_frame(const void **pixels, int *w, int *h, uint64_t *serial);
+          static void *ios_hb_thread(void *arg) {
+              (void)arg;
+              for (int i = 0; i < 30; i++) {
+                  sleep(2);
+                  const void *px = NULL; int w = 0, h = 0; uint64_t ser = 0;
+                  qemu_ios_ui_frame(&px, &w, &h, &ser);
+                  fprintf(stderr, "[hb %ds] ready=%d sleep=%d tcg=%lluB frame=%dx%d ser=%llu\\n",
+                          (i + 1) * 2, qemu_ios_ui_ready(), qemu_ios_ui_display_sleeping(),
+                          qemu_ios_tcg_bytes_dbg(), w, h, (unsigned long long)ser);
+              }
+              return NULL;
+          }
+          """
               et2, n = re.subn(
                   r'(int\s+qemu_ios_main\s*\([^)]*\)\s*\{)',
-                  r'\1\n    fprintf(stderr, "[qemu] qemu_ios_main enter argc=%d\\n", argc);',
+                  lambda m: hb_code + "\n" + m.group(1) + '\n    fprintf(stderr, "[qemu] qemu_ios_main enter argc=%d\\n", argc);\n    for (int _i = 0; _i < argc; _i++) { fprintf(stderr, "[qemu] argv[%d]=%s\\n", _i, argv[_i]); }\n    { pthread_t _t; if (pthread_create(&_t, NULL, ios_hb_thread, NULL) == 0) pthread_detach(_t); }',
                   et,
                   count=1,
               )
               if n:
                   ep.write_text(et2)
-                  print("Added qemu_ios_main log")
+                  print("Added qemu_ios_main argv log + heartbeat")
 
           # 4. Allow booting without libavcodec (AMC audio decode) for first bring-up
           amc = root / "hw/arm/ipod_touch_amc.c"
@@ -710,14 +734,15 @@ workflows:
           cargo build --release --target aarch64-apple-ios -p lighttouch-ios --features lighttouch-core/vendored-openssl
           cp "$CM_BUILD_DIR/target/aarch64-apple-ios/release/liblighttouch_ios.a" "$CM_BUILD_DIR/iOS/Vendor/liblighttouch_ios.a"
 
-          # Fix AppIcon catalog strictly
+          # Fix AppIcon catalog strictly (case-safe)
           ICON_DIR="$CM_BUILD_DIR/iOS/Assets.xcassets/AppIcon.appiconset"
           mkdir -p "$ICON_DIR"
           rm -f "$ICON_DIR/placeholder"
-          if [ -f "$ICON_DIR/AppIcon.png" ]; then
-            sips -s format png -z 1024 1024 "$ICON_DIR/AppIcon.png" --out "$ICON_DIR/AppIcon.png"
-          elif [ -f "$CM_BUILD_DIR/iOS/Assets.xcassets/AppIcon.png" ]; then
-            sips -s format png -z 1024 1024 "$CM_BUILD_DIR/iOS/Assets.xcassets/AppIcon.png" --out "$ICON_DIR/AppIcon.png"
+          SRC_ICON=$(find "$CM_BUILD_DIR/iOS/Assets.xcassets" -iname "appicon.png" -type f | head -1)
+          if [ -n "$SRC_ICON" ]; then
+            sips -s format png -z 1024 1024 "$SRC_ICON" --out "$ICON_DIR/tmp_icon.png"
+            rm -f "$ICON_DIR/Appicon.png" "$ICON_DIR/AppIcon.png"
+            mv "$ICON_DIR/tmp_icon.png" "$ICON_DIR/AppIcon.png"
           else
             echo "::WARNING:: AppIcon.png not found!"
           fi
