@@ -593,7 +593,7 @@ workflows:
           rt += "\nunsigned long long qemu_ios_tcg_bytes_dbg(void);\nunsigned long long qemu_ios_tcg_bytes_dbg(void) { return (unsigned long long)tcg_code_size(); }\n"
           r.write_text(rt)
 
-          # 3. Log qemu_ios_main entry + argv + 2s heartbeat (tcg bytes, ready, sleep, frame, ser)
+          # 3. Log qemu_ios_main entry + argv + 2s heartbeat + first 20 exec/tb hooks
           ep = root / "contrib/ios-app/qemu-ios-entry.c"
           if ep.is_file():
               et = ep.read_text()
@@ -604,15 +604,16 @@ workflows:
           extern bool qemu_ios_ui_ready(void);
           extern bool qemu_ios_ui_display_sleeping(void);
           extern bool qemu_ios_ui_frame(const void **pixels, int *w, int *h, uint64_t *serial);
+          volatile unsigned long long qemu_ios_exec_cnt = 0;
           static void *ios_hb_thread(void *arg) {
               (void)arg;
               for (int i = 0; i < 30; i++) {
                   sleep(2);
                   const void *px = NULL; int w = 0, h = 0; uint64_t ser = 0;
                   qemu_ios_ui_frame(&px, &w, &h, &ser);
-                  fprintf(stderr, "[hb %ds] ready=%d sleep=%d tcg=%lluB frame=%dx%d ser=%llu\\n",
+                  fprintf(stderr, "[hb %ds] ready=%d sleep=%d tcg=%lluB exec=%llu frame=%dx%d ser=%llu\\n",
                           (i + 1) * 2, qemu_ios_ui_ready(), qemu_ios_ui_display_sleeping(),
-                          qemu_ios_tcg_bytes_dbg(), w, h, (unsigned long long)ser);
+                          qemu_ios_tcg_bytes_dbg(), qemu_ios_exec_cnt, w, h, (unsigned long long)ser);
               }
               return NULL;
           }
@@ -627,6 +628,23 @@ workflows:
                   ep.write_text(et2)
                   print("Added qemu_ios_main argv log + heartbeat")
 
+          ce = root / "accel/tcg/cpu-exec.c"
+          if ce.is_file():
+              ct = ce.read_text()
+              if "itb->pc" in ct:
+                  ct2, nc = re.subn(
+                      r'([A-Za-z_][A-Za-z0-9_]*\s*=\s*tcg_qemu_tb_exec\s*\([^;]+;)',
+                      lambda m: 'extern volatile unsigned long long qemu_ios_exec_cnt; qemu_ios_exec_cnt++; static int _dex=0; if (_dex<20) fprintf(stderr, "[exec #%d] pc=0x%llx rx=%p sz=%u\\n", _dex++, (unsigned long long)itb->pc, (void*)itb->tc.ptr, (unsigned)itb->tc.size);\n    ' + m.group(1) + '\n    static int _drx=0; if (_drx<20) fprintf(stderr, "[exec_ret #%d] excp=%d halted=%d\\n", _drx++, (int)cpu->exception_index, (int)cpu->halted);',
+                      ct,
+                      count=1,
+                  )
+                  if nc:
+                      ce.write_text(ct2)
+                      print("Hooked tcg_qemu_tb_exec in cpu-exec.c")
+                  else:
+                      print("WARN: tcg_qemu_tb_exec pattern not matched")
+              else:
+                  print("WARN: itb->pc not found in cpu-exec.c")
           # 4. Allow booting without libavcodec (AMC audio decode) for first bring-up
           amc = root / "hw/arm/ipod_touch_amc.c"
           at = amc.read_text()
