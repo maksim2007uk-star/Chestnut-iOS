@@ -590,8 +590,7 @@ workflows:
                   1,
               )
           # Safe helper for heartbeat thread without header conflicts
-          rt += "\nunsigned long long qemu_ios_tcg_bytes_dbg(void);\nunsigned long long qemu_ios_tcg_bytes_dbg(void) { return (unsigned long long)tcg_code_size(); }\n"
-          r.write_text(rt)
+          rt += "\nvolatile unsigned long long qemu_ios_exec_cnt = 0;\nunsigned long long qemu_ios_tcg_bytes_dbg(void);\nunsigned long long qemu_ios_tcg_bytes_dbg(void) { return (unsigned long long)tcg_code_size(); }\n"
 
           # 3. Log qemu_ios_main entry + argv + 2s heartbeat + first 20 exec/tb hooks
           ep = root / "contrib/ios-app/qemu-ios-entry.c"
@@ -604,7 +603,7 @@ workflows:
           extern bool qemu_ios_ui_ready(void);
           extern bool qemu_ios_ui_display_sleeping(void);
           extern bool qemu_ios_ui_frame(const void **pixels, int *w, int *h, uint64_t *serial);
-          volatile unsigned long long qemu_ios_exec_cnt = 0;
+          extern volatile unsigned long long qemu_ios_exec_cnt;
           static void *ios_hb_thread(void *arg) {
               (void)arg;
               for (int i = 0; i < 30; i++) {
